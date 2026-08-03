@@ -77,28 +77,41 @@ void symmetrize_com_mat(com_mat_t *com_mat){
 SCOTCH_Graph* com_mat_to_scotch_graph(com_mat_t *com_mat, int n){
   double **mat = com_mat->comm;
   SCOTCH_Num vertnbr = com_mat->n;// number of vertices
-  SCOTCH_Num edgenbr = vertnbr*vertnbr;// number of edges
+  SCOTCH_Num edgenbr;// number of edges, counted below after symmetrization
   /* adjacency list */
   SCOTCH_Num *verttab = (SCOTCH_Num *)malloc(sizeof(SCOTCH_Num) * (vertnbr+1));
   /* loads of vertices */
   /* SCOTCH_Num *velotab = (SCOTCH_Num *)malloc(sizeof(SCOTCH_Num) * vertnbr); */
   /* id of the neighbors */
-  SCOTCH_Num *edgetab = (SCOTCH_Num *)malloc(sizeof(SCOTCH_Num) * edgenbr);
+  SCOTCH_Num *edgetab;
   /* number of bytes exchanged */
-  SCOTCH_Num *edlotab = (SCOTCH_Num *)malloc(sizeof(SCOTCH_Num) * edgenbr);
+  SCOTCH_Num *edlotab;
   SCOTCH_Graph *graphptr =  SCOTCH_graphAlloc();
   int edgeNum = 0;
   int i,j;
 
   double threshold = com_mat->max_val * tm_get_sparse_factor(); /*select the value of the communication matrix the above which they will be in the result (Scotch graph) */
-  
+
   if(n < com_mat->n){
     tm_verbose_fprintf(CRITICAL ,verbose_stderr,"Not enough slots (%d), for the number of processes (%d).\n Cannot continue.\n Use oversubscrbing to overcome this issue\n",n, com_mat->n);
     exit(-1);
   }
 
   symmetrize_com_mat(com_mat);
-  
+
+  /* Count the edges the sparse filter keeps (same condition as the fill
+     loops below, on the already-symmetrized matrix with the threshold
+     computed above) and allocate exactly that much, instead of the former
+     unconditional vertnbr*vertnbr which transiently cost 2*K^2*8 bytes. */
+  for(i = 0; i < com_mat->n ; i++)
+    for(j = 0; j < com_mat->n ; j++)
+      if(i != j && mat[i][j]>threshold)
+	edgeNum++;
+  edgenbr = edgeNum;
+  edgetab = (SCOTCH_Num *)malloc(sizeof(SCOTCH_Num) * edgenbr);
+  edlotab = (SCOTCH_Num *)malloc(sizeof(SCOTCH_Num) * edgenbr);
+  edgeNum = 0;
+
   /* printf("n=%d\n",n); */
   
   /* Building with the communication matrix */
@@ -139,6 +152,25 @@ SCOTCH_Graph* com_mat_to_scotch_graph(com_mat_t *com_mat, int n){
   SCOTCH_graphBuild(graphptr, 0, vertnbr, verttab, verttab+1, NULL, NULL, edgenbr, edgetab, edlotab);
 
   return graphptr;
+}
+
+
+void free_scotch_graph(SCOTCH_Graph *graphptr){
+  /* SCOTCH_graphBuild does not take ownership of the arrays handed to it
+     (verttab/edgetab/edlotab malloc'd in com_mat_to_scotch_graph), and
+     SCOTCH_graphExit therefore frees none of them: they used to leak per
+     mapping, together with the SCOTCH_graphAlloc'd struct itself. Recover
+     the array pointers from the graph before tearing it down and free
+     everything. vendtab is verttab+1 (compact form), not a separate
+     allocation. */
+  SCOTCH_Num *verttab = NULL, *edgetab = NULL, *edlotab = NULL;
+  SCOTCH_graphData(graphptr, NULL, NULL, &verttab, NULL, NULL, NULL, NULL,
+                   &edgetab, &edlotab);
+  SCOTCH_graphExit(graphptr);
+  free(verttab);
+  free(edgetab);
+  free(edlotab);
+  SCOTCH_memFree(graphptr);
 }
 
 
@@ -217,7 +249,7 @@ SCOTCH_Num *scotch_partitionning(SCOTCH_Arch archdat, tm_affinity_mat_t *aff_mat
   *parttab_len = vertnbr;
   FREE(com_mat);
   SCOTCH_graphMapExit(graphptr,&mappdat);
-  SCOTCH_graphExit(graphptr);
+  free_scotch_graph(graphptr);
   SCOTCH_stratExit(&strat);
   
   return parttab;

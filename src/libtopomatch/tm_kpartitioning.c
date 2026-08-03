@@ -214,8 +214,7 @@ int  *kpartition_scotch(int k, com_mat_t *com_mat, int n, int *constraints, int 
   tm_verbose_fprintf(INFO,verbose_stdout,"Scotch Mapping done\n");
 
   SCOTCH_stratExit (&strat);
-  SCOTCH_graphExit(graphptr);
-  SCOTCH_memFree(graphptr);
+  free_scotch_graph(graphptr);
   FREE(parttab);
   FREE(nb_dumb);
 
